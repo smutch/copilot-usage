@@ -2,18 +2,18 @@ use anyhow::{Context, Result};
 use chrono::{DateTime, Local, Utc};
 use serde::{Deserialize, Serialize};
 
-#[derive(Debug, Deserialize, Serialize)]
+#[derive(Debug, Clone, Deserialize, Serialize)]
 pub struct CopilotUsageResponse {
     pub quota_snapshots: QuotaSnapshots,
     pub quota_reset_date_utc: String,
 }
 
-#[derive(Debug, Deserialize, Serialize)]
+#[derive(Debug, Clone, Deserialize, Serialize)]
 pub struct QuotaSnapshots {
     pub premium_interactions: PremiumInteractions,
 }
 
-#[derive(Debug, Deserialize, Serialize)]
+#[derive(Debug, Clone, Deserialize, Serialize)]
 pub struct PremiumInteractions {
     pub entitlement: u32,
     pub percent_remaining: f64,
