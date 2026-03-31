@@ -1,5 +1,16 @@
 use crate::model::CopilotUsageResponse;
 
+/// Color output mode for the statusline.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ColorMode {
+    /// No color output.
+    None,
+    /// ANSI terminal escape sequences.
+    Ansi,
+    /// Tmux status-line color codes (`#[fg=...]`).
+    Tmux,
+}
+
 /// Nerd Font Copilot icon (U+E370).
 const COPILOT_ICON: &str = "\u{e370}";
 
@@ -13,6 +24,17 @@ const ANSI_RED: &str = "\x1b[31m";
 const ANSI_DIM: &str = "\x1b[2m";
 /// ANSI escape: reset.
 const ANSI_RESET: &str = "\x1b[0m";
+
+/// Tmux escape: purple (hex, matches ANSI_PURPLE RGB).
+const TMUX_PURPLE: &str = "#[fg=#8860d0]";
+/// Tmux escape: yellow.
+const TMUX_YELLOW: &str = "#[fg=yellow]";
+/// Tmux escape: red.
+const TMUX_RED: &str = "#[fg=red]";
+/// Tmux escape: dim.
+const TMUX_DIM: &str = "#[dim]";
+/// Tmux escape: reset.
+const TMUX_RESET: &str = "#[default]";
 
 /// Build a 10-character block bar for the given ratio (0.0 to 1.0).
 ///
@@ -54,14 +76,46 @@ fn build_bar(ratio: f64, width: usize) -> String {
     bar
 }
 
-/// Pick the ANSI color escape for the given percentage remaining.
-fn color_for_percent(percent: f64) -> &'static str {
-    if percent > 50.0 {
-        ANSI_PURPLE
-    } else if percent >= 25.0 {
-        ANSI_YELLOW
-    } else {
-        ANSI_RED
+/// Pick the color escape for the given percentage remaining.
+fn color_for_percent(percent: f64, mode: ColorMode) -> &'static str {
+    match mode {
+        ColorMode::None => "",
+        ColorMode::Ansi => {
+            if percent > 50.0 {
+                ANSI_PURPLE
+            } else if percent >= 25.0 {
+                ANSI_YELLOW
+            } else {
+                ANSI_RED
+            }
+        }
+        ColorMode::Tmux => {
+            if percent > 50.0 {
+                TMUX_PURPLE
+            } else if percent >= 25.0 {
+                TMUX_YELLOW
+            } else {
+                TMUX_RED
+            }
+        }
+    }
+}
+
+/// Return the reset escape for the given color mode.
+fn reset_for_mode(mode: ColorMode) -> &'static str {
+    match mode {
+        ColorMode::None => "",
+        ColorMode::Ansi => ANSI_RESET,
+        ColorMode::Tmux => TMUX_RESET,
+    }
+}
+
+/// Return the dim escape for the given color mode.
+fn dim_for_mode(mode: ColorMode) -> &'static str {
+    match mode {
+        ColorMode::None => "",
+        ColorMode::Ansi => ANSI_DIM,
+        ColorMode::Tmux => TMUX_DIM,
     }
 }
 
@@ -70,14 +124,16 @@ fn color_for_percent(percent: f64) -> &'static str {
 /// This is a pure function (no I/O) for easy testing.
 ///
 /// - `short`: if true, omit the block bar and show percentage in parens
-/// - `color`: if true, include ANSI color escape sequences
-pub fn format_status(data: &CopilotUsageResponse, short: bool, color: bool) -> String {
+/// - `color`: color output mode (`None`, `Ansi`, or `Tmux`)
+pub fn format_status(data: &CopilotUsageResponse, short: bool, color: ColorMode) -> String {
     let pi = &data.quota_snapshots.premium_interactions;
     let pct = pi.percent_remaining.round() as u32;
+    let use_color = color != ColorMode::None;
 
     if short {
-        if color {
-            let c = color_for_percent(pi.percent_remaining);
+        if use_color {
+            let c = color_for_percent(pi.percent_remaining, color);
+            let reset = reset_for_mode(color);
             format!(
                 "{icon} {rem}/{ent} {c}({pct}%){reset}",
                 icon = COPILOT_ICON,
@@ -85,7 +141,7 @@ pub fn format_status(data: &CopilotUsageResponse, short: bool, color: bool) -> S
                 ent = pi.entitlement,
                 c = c,
                 pct = pct,
-                reset = ANSI_RESET,
+                reset = reset,
             )
         } else {
             format!(
@@ -100,8 +156,9 @@ pub fn format_status(data: &CopilotUsageResponse, short: bool, color: bool) -> S
         let ratio = (pi.percent_remaining / 100.0).clamp(0.0, 1.0);
         let bar = build_bar(ratio, 10);
 
-        if color {
-            let c = color_for_percent(pi.percent_remaining);
+        if use_color {
+            let c = color_for_percent(pi.percent_remaining, color);
+            let reset = reset_for_mode(color);
             format!(
                 "{icon} {rem}/{ent} {c}{bar} {pct}%{reset}",
                 icon = COPILOT_ICON,
@@ -110,7 +167,7 @@ pub fn format_status(data: &CopilotUsageResponse, short: bool, color: bool) -> S
                 c = c,
                 bar = bar,
                 pct = pct,
-                reset = ANSI_RESET,
+                reset = reset,
             )
         } else {
             format!(
@@ -126,13 +183,16 @@ pub fn format_status(data: &CopilotUsageResponse, short: bool, color: bool) -> S
 }
 
 /// Format the error/unavailable statusline output.
-pub fn format_status_error(color: bool) -> String {
-    if color {
+pub fn format_status_error(color: ColorMode) -> String {
+    let use_color = color != ColorMode::None;
+    if use_color {
+        let dim = dim_for_mode(color);
+        let reset = reset_for_mode(color);
         format!(
             "{dim}\u{26a0} {icon} --/--{reset}",
-            dim = ANSI_DIM,
+            dim = dim,
             icon = COPILOT_ICON,
-            reset = ANSI_RESET,
+            reset = reset,
         )
     } else {
         format!("\u{26a0} {icon} --/--", icon = COPILOT_ICON)
@@ -203,14 +263,12 @@ mod tests {
     #[test]
     fn format_default_no_color() {
         let data = sample_response(103, 300, 34.6);
-        let output = format_status(&data, false, false);
+        let output = format_status(&data, false, ColorMode::None);
         assert!(output.contains('\u{e370}'), "should contain copilot icon");
         assert!(output.contains("103/300"), "should contain fraction");
         assert!(output.contains("35%"), "should contain rounded percentage");
-        assert!(
-            !output.contains("\x1b["),
-            "should not contain ANSI escapes"
-        );
+        assert!(!output.contains("\x1b["), "should not contain ANSI escapes");
+        assert!(!output.contains("#["), "should not contain tmux escapes");
         // Should contain bar characters
         assert!(
             output.contains('\u{2588}') || output.contains('\u{2591}'),
@@ -221,7 +279,7 @@ mod tests {
     #[test]
     fn format_default_with_color() {
         let data = sample_response(103, 300, 34.6);
-        let output = format_status(&data, false, true);
+        let output = format_status(&data, false, ColorMode::Ansi);
         assert!(
             output.contains(ANSI_YELLOW),
             "34.6% should use yellow: {output}"
@@ -235,19 +293,16 @@ mod tests {
     #[test]
     fn format_short_no_color() {
         let data = sample_response(103, 300, 34.6);
-        let output = format_status(&data, true, false);
+        let output = format_status(&data, true, ColorMode::None);
         assert!(output.contains("103/300"), "should contain fraction");
         assert!(output.contains("(35%)"), "should contain pct in parens");
-        assert!(
-            !output.contains('\u{2588}'),
-            "should not contain bar chars"
-        );
+        assert!(!output.contains('\u{2588}'), "should not contain bar chars");
     }
 
     #[test]
     fn format_short_with_color() {
         let data = sample_response(103, 300, 34.6);
-        let output = format_status(&data, true, true);
+        let output = format_status(&data, true, ColorMode::Ansi);
         assert!(output.contains(ANSI_YELLOW), "should use yellow");
         assert!(output.contains("(35%)"), "should contain pct in parens");
     }
@@ -256,7 +311,7 @@ mod tests {
     fn color_thresholds() {
         // Healthy (>50%)
         let data = sample_response(200, 300, 66.7);
-        let output = format_status(&data, false, true);
+        let output = format_status(&data, false, ColorMode::Ansi);
         assert!(
             output.contains(ANSI_PURPLE),
             "66.7% should be purple: {output}"
@@ -264,7 +319,7 @@ mod tests {
 
         // Warning (25-50%)
         let data = sample_response(90, 300, 30.0);
-        let output = format_status(&data, false, true);
+        let output = format_status(&data, false, ColorMode::Ansi);
         assert!(
             output.contains(ANSI_YELLOW),
             "30% should be yellow: {output}"
@@ -272,13 +327,13 @@ mod tests {
 
         // Critical (<25%)
         let data = sample_response(30, 300, 10.0);
-        let output = format_status(&data, false, true);
+        let output = format_status(&data, false, ColorMode::Ansi);
         assert!(output.contains(ANSI_RED), "10% should be red: {output}");
     }
 
     #[test]
     fn error_format_with_color() {
-        let output = format_status_error(true);
+        let output = format_status_error(ColorMode::Ansi);
         assert!(output.contains("--/--"), "should contain placeholder");
         assert!(output.contains('\u{26a0}'), "should contain warning icon");
         assert!(output.contains(ANSI_DIM), "should be dimmed");
@@ -286,11 +341,88 @@ mod tests {
 
     #[test]
     fn error_format_no_color() {
-        let output = format_status_error(false);
+        let output = format_status_error(ColorMode::None);
         assert!(output.contains("--/--"), "should contain placeholder");
+        assert!(!output.contains("\x1b["), "should not contain ANSI escapes");
+    }
+
+    // ── Tmux color mode tests ───────────────────────────────────────
+
+    #[test]
+    fn format_default_tmux_color() {
+        let data = sample_response(103, 300, 34.6);
+        let output = format_status(&data, false, ColorMode::Tmux);
+        assert!(output.contains('\u{e370}'), "should contain copilot icon");
+        assert!(output.contains("103/300"), "should contain fraction");
+        assert!(output.contains("35%"), "should contain rounded percentage");
         assert!(
-            !output.contains("\x1b["),
-            "should not contain ANSI escapes"
+            output.contains(TMUX_YELLOW),
+            "34.6% should use tmux yellow: {output}"
         );
+        assert!(
+            output.contains(TMUX_RESET),
+            "should contain tmux reset: {output}"
+        );
+        assert!(!output.contains("\x1b["), "should not contain ANSI escapes");
+    }
+
+    #[test]
+    fn format_short_tmux_color() {
+        let data = sample_response(103, 300, 34.6);
+        let output = format_status(&data, true, ColorMode::Tmux);
+        assert!(output.contains("103/300"), "should contain fraction");
+        assert!(output.contains("(35%)"), "should contain pct in parens");
+        assert!(
+            output.contains(TMUX_YELLOW),
+            "should use tmux yellow: {output}"
+        );
+        assert!(
+            output.contains(TMUX_RESET),
+            "should contain tmux reset: {output}"
+        );
+        assert!(!output.contains("\x1b["), "should not contain ANSI escapes");
+    }
+
+    #[test]
+    fn tmux_color_thresholds() {
+        // Healthy (>50%)
+        let data = sample_response(200, 300, 66.7);
+        let output = format_status(&data, false, ColorMode::Tmux);
+        assert!(
+            output.contains(TMUX_PURPLE),
+            "66.7% should be tmux purple: {output}"
+        );
+
+        // Warning (25-50%)
+        let data = sample_response(90, 300, 30.0);
+        let output = format_status(&data, false, ColorMode::Tmux);
+        assert!(
+            output.contains(TMUX_YELLOW),
+            "30% should be tmux yellow: {output}"
+        );
+
+        // Critical (<25%)
+        let data = sample_response(30, 300, 10.0);
+        let output = format_status(&data, false, ColorMode::Tmux);
+        assert!(
+            output.contains(TMUX_RED),
+            "10% should be tmux red: {output}"
+        );
+    }
+
+    #[test]
+    fn error_format_tmux() {
+        let output = format_status_error(ColorMode::Tmux);
+        assert!(output.contains("--/--"), "should contain placeholder");
+        assert!(output.contains('\u{26a0}'), "should contain warning icon");
+        assert!(
+            output.contains(TMUX_DIM),
+            "should contain tmux dim: {output}"
+        );
+        assert!(
+            output.contains(TMUX_RESET),
+            "should contain tmux reset: {output}"
+        );
+        assert!(!output.contains("\x1b["), "should not contain ANSI escapes");
     }
 }

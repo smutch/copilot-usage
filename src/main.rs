@@ -34,9 +34,13 @@ enum Command {
         #[arg(long)]
         short: bool,
 
-        /// Disable ANSI color output
+        /// Disable color output
         #[arg(long)]
         no_color: bool,
+
+        /// Use tmux status-line color codes instead of ANSI escapes
+        #[arg(long)]
+        tmux: bool,
 
         /// Cache TTL in seconds (default: 300 = 5 minutes)
         #[arg(long, default_value_t = 300)]
@@ -58,9 +62,10 @@ fn main() -> Result<std::process::ExitCode> {
         Some(Command::Status {
             short,
             no_color,
+            tmux,
             cache_ttl,
         }) => {
-            run_status(short, no_color, cache_ttl);
+            run_status(short, no_color, tmux, cache_ttl);
             Ok(std::process::ExitCode::SUCCESS)
         }
     }
@@ -93,8 +98,14 @@ fn run_dashboard(refresh: u64) -> Result<std::process::ExitCode> {
     Ok(std::process::ExitCode::SUCCESS)
 }
 
-fn run_status(short: bool, no_color: bool, cache_ttl: u64) {
-    let color = !no_color;
+fn run_status(short: bool, no_color: bool, tmux: bool, cache_ttl: u64) {
+    let color = if no_color {
+        status::ColorMode::None
+    } else if tmux {
+        status::ColorMode::Tmux
+    } else {
+        status::ColorMode::Ansi
+    };
     let ttl = Duration::from_secs(cache_ttl);
 
     // Try cache first
