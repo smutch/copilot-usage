@@ -2,6 +2,7 @@ mod api;
 mod cache;
 mod model;
 mod tui;
+mod status;
 
 use std::time::Instant;
 
