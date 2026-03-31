@@ -1,13 +1,13 @@
 mod api;
 mod cache;
 mod model;
-mod tui;
 mod status;
+mod tui;
 
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result};
-use clap::Parser;
+use clap::{Parser, Subcommand};
 
 use crate::api::{fetch_usage_data, read_oauth_token};
 use crate::tui::App;
@@ -15,13 +15,58 @@ use crate::tui::App;
 #[derive(Parser)]
 #[command(name = "copilot-usage", about = "GitHub Copilot usage dashboard")]
 struct Cli {
-    /// Refresh interval in seconds (default: 600 = 10 minutes)
-    #[arg(long, default_value_t = 600)]
-    refresh: u64,
+    #[command(subcommand)]
+    command: Option<Command>,
+}
+
+#[derive(Subcommand)]
+enum Command {
+    /// Launch the full TUI dashboard
+    Dashboard {
+        /// Refresh interval in seconds
+        #[arg(long, default_value_t = 600)]
+        refresh: u64,
+    },
+
+    /// Print a compact statusline (for tmux, neovim, etc.)
+    Status {
+        /// Show short format (numbers only, no bar)
+        #[arg(long)]
+        short: bool,
+
+        /// Disable ANSI color output
+        #[arg(long)]
+        no_color: bool,
+
+        /// Cache TTL in seconds (default: 300 = 5 minutes)
+        #[arg(long, default_value_t = 300)]
+        cache_ttl: u64,
+    },
 }
 
 fn main() -> Result<std::process::ExitCode> {
     let cli = Cli::parse();
+
+    match cli.command {
+        None | Some(Command::Dashboard { .. }) => {
+            let refresh = match &cli.command {
+                Some(Command::Dashboard { refresh }) => *refresh,
+                _ => 600,
+            };
+            run_dashboard(refresh)
+        }
+        Some(Command::Status {
+            short,
+            no_color,
+            cache_ttl,
+        }) => {
+            run_status(short, no_color, cache_ttl);
+            Ok(std::process::ExitCode::SUCCESS)
+        }
+    }
+}
+
+fn run_dashboard(refresh: u64) -> Result<std::process::ExitCode> {
     let token = read_oauth_token()?;
 
     // Fetch initial data before entering TUI — fail fast with a clear error
@@ -31,7 +76,7 @@ fn main() -> Result<std::process::ExitCode> {
     let mut app = App {
         data: initial_data,
         error_message: None,
-        refresh_secs: cli.refresh,
+        refresh_secs: refresh,
         last_fetch: Instant::now(),
     };
 
@@ -46,4 +91,38 @@ fn main() -> Result<std::process::ExitCode> {
 
     result?;
     Ok(std::process::ExitCode::SUCCESS)
+}
+
+fn run_status(short: bool, no_color: bool, cache_ttl: u64) {
+    let color = !no_color;
+    let ttl = Duration::from_secs(cache_ttl);
+
+    // Try cache first
+    if let Some(data) = cache::read_cache(ttl) {
+        println!("{}", status::format_status(&data, short, color));
+        return;
+    }
+
+    // Cache miss or expired — try fetching from API
+    let result = (|| -> Result<_> {
+        let token = read_oauth_token()?;
+        let data = fetch_usage_data(&token)?;
+        // Write to cache for next time (best-effort)
+        let _ = cache::write_cache(&data);
+        Ok(data)
+    })();
+
+    match result {
+        Ok(data) => {
+            println!("{}", status::format_status(&data, short, color));
+        }
+        Err(_) => {
+            // API failed — try stale cache as fallback
+            if let Some(data) = cache::read_cache_stale() {
+                println!("{}", status::format_status(&data, short, color));
+            } else {
+                println!("{}", status::format_status_error(color));
+            }
+        }
+    }
 }
